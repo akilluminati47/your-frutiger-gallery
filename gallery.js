@@ -4081,12 +4081,20 @@ $('resumeBtn').addEventListener('click', () => {
   resumeGame();                             // snap the menu shut + interrupt the open chime NOW
   if (!isTouch) relockLook();               // re-acquire mouse-look as soon as the browser allows
 });
-// pause-menu → the /thumbs cache dashboard. New tab keeps the hall behind you;
-// a gamepad-synthesised click can't pop a window, so fall back to same-tab nav.
+// pause-menu → the /thumbs cache dashboard. Which tab it lands in follows the
+// same openInNewTab switch the world slabs use, so the whole hall opens things
+// one way (see the launch handler below).
+// It used to do BOTH at once: 'noopener' in the FEATURE string makes
+// window.open return null BY SPEC even when the popup opened fine, so the
+// popup-blocked fallback fired every single time — a new tab AND this one
+// swooping to /thumbs. /thumbs is our own origin, so the feature buys nothing;
+// sever the handle afterwards instead, and keep the fallback for a REAL block
+// (a gamepad-synthesised click can't pop a window).
 $('thumbsBtn')?.addEventListener('click', () => {
   audio.init();
-  const w = window.open('/thumbs', '_blank', 'noopener');
-  if (!w) location.href = '/thumbs';
+  if (!CONFIG.openInNewTab){ location.href = '/thumbs'; return; }
+  const w = window.open('/thumbs', '_blank');
+  if (w) w.opener = null; else location.href = '/thumbs';
 });
 // pause-menu reflections switch — the visitor's master mirror + shadow cut
 // (see the reflectionsOn note up top). The mirror flip is a material swap on

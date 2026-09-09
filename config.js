@@ -137,6 +137,8 @@ export const CONFIG = {
   shuffleOrder: false,
 
   // Open the chosen domain in a new tab instead of swooping the same tab.
+  // The pause menu's Thumbs pill follows this too, so /thumbs and the worlds
+  // both land wherever you've said links should land.
   openInNewTab: false,
 
   // Site-wide PRIMARY capture provider — the one every world's thumbnail is

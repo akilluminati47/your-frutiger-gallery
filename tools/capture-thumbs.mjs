@@ -38,8 +38,11 @@
 // there expiring until some visitor happened to re-capture it. Reading the pin
 // also means a world pinned AFTER its crop was taken converges on the next run.
 //
-// Best-effort throughout: a failed capture falls back to the re-touch, and a
-// world with nothing to keep alive is simply skipped (a real visitor fills it).
+// Best-effort throughout, but not silently: a capture is retried (providers
+// answer a cold URL with a placeholder while they render — see capture()), a
+// failed capture falls back to the re-touch, and a world that ends with an
+// EMPTY active slot is named in an ::warning:: and turns the full nightly run
+// red, because that world's next visitor is the one who pays for the capture.
 // Needs one env var, SITE_URL (e.g. https://akilluminati47.pages.dev); no
 // secrets — the upload token is issued by the site itself.
 //
@@ -96,15 +99,41 @@ const microlinkURL = url =>
 const thumioURL = url =>
   `${SITE}/api/shot?url=${enc(withProto(url))}&w=${SHOT_W}&h=${SHOT_H}&prov=thumio&fresh=d${dayKey()}`;
 
+// A capture is retried, because BOTH providers render asynchronously: the first
+// ask for a target URL the provider has never seen kicks the render off and
+// frequently answers straight away with a queue placeholder, a 5xx or a tiny
+// error PNG instead of waiting for it. Every night's run asks about a
+// brand-new URL (dayTarget rotates the fgshot= key), so EVERY world is a cold
+// ask and that first answer was the only one this job ever looked at: one try,
+// then `skip` — the active slot left empty for the rest of the day, until a
+// visitor's own browser captured it on arrival. A run full of skip/alt still
+// exited green, which is why the store could be cold with nothing looking
+// broken. By the second or third attempt the render the FIRST attempt started
+// is sitting in the provider's cache and comes back in under a second, so this
+// costs real time only on the worlds that would otherwise have been blank.
+const RETRY_WAITS_MS = [0, 12_000, 25_000];
+const CAPTURE_TIMEOUT_MS = 75_000;     // a hung provider can't stall the whole run
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
 async function capture(url, prov){
-  try {
-    const r = await fetch(prov === 'thumio' ? thumioURL(url) : microlinkURL(url));
-    if (!r.ok) return null;
-    const type = r.headers.get('content-type') || '';
-    if (!type.startsWith('image/')) return null;
-    const buf = Buffer.from(await r.arrayBuffer());
-    return buf.length > 1500 ? { buf, type } : null;
-  } catch { return null; }
+  let why = 'no attempt';
+  for (const wait of RETRY_WAITS_MS){
+    if (wait) await sleep(wait);
+    try {
+      const r = await fetch(prov === 'thumio' ? thumioURL(url) : microlinkURL(url),
+                            { signal: AbortSignal.timeout(CAPTURE_TIMEOUT_MS) });
+      const type = r.headers.get('content-type') || '';
+      if (!r.ok){ why = `HTTP ${r.status}`; continue; }
+      if (!type.startsWith('image/')){ why = `content-type ${type || 'none'}`; continue; }
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (buf.length <= 1500){ why = `${buf.length}B (placeholder)`; continue; }
+      return { buf, type };
+    } catch (e){ why = e?.name === 'TimeoutError' ? 'timed out' : (e?.message || 'fetch failed'); }
+  }
+  // logged, not swallowed: the next time the hall is cold this line says which
+  // provider gave up on which world, and why
+  console.log(`      ${prov} capture failed after ${RETRY_WAITS_MS.length} tries — ${why}`);
+  return null;
 }
 
 // The parked (alt / Swap) crop's own bytes + its true provider + original capture
@@ -277,9 +306,14 @@ if (!list.length){ console.log('No worlds resolved from', SITE); process.exit(0)
 const siteDefault = await defaultProvider();
 console.log(`Warming ${list.length} thumbnails on ${SITE} — ${FILL_ONLY ? 'FILL-ONLY (gaps only, existing crops preserved)' : 'full refresh'} — both providers per world (default: ${siteDefault})`);
 const tally = {};
+// Worlds whose ACTIVE slot is still empty when the run ends — a blank slab that
+// the next visitor pays for. The job used to report every one of these as a
+// plain success line, so a store that warmed nothing at all still went green.
+const blank = [];
 for (const url of list){
   const r = await warmOne(url, siteDefault);
   tally[r] = (tally[r] || 0) + 1;
+  if (/^(skip|put-failed)/.test(r)) blank.push(url);
   console.log(`  ${r.padEnd(14)} ${url}`);
   // gentle on microlink's burst limit — still exactly ONE microlink capture per
   // world (the pinned side or the parked side, never both), so this paces the
@@ -287,3 +321,12 @@ for (const url of list){
   await new Promise(res => setTimeout(res, 1500));
 }
 console.log('Done:', JSON.stringify(tally));
+if (blank.length){
+  // ::warning:: surfaces in the Actions summary; the non-zero exit turns the run
+  // RED on the full nightly pass so a cold store is visible at a glance instead
+  // of hiding behind a green tick. The gap-patrol passes (FILL_ONLY) only warn:
+  // they exist precisely to have another go, and their next attempt is hours,
+  // not a day, away.
+  console.log(`::warning::${blank.length}/${list.length} world(s) left with an EMPTY active slot — the first visitor will capture these live: ${blank.join(', ')}`);
+  if (!FILL_ONLY) process.exitCode = 1;
+}

@@ -1,6 +1,6 @@
 # Keep-warm for the shared thumbnail store (/api/thumb).
 #
-# Runs on THREE cues, all opt-in behind a repository variable SITE_URL set to
+# Runs on FOUR cues, all opt-in behind a repository variable SITE_URL set to
 # your Pages URL (Settings → Secrets and variables → Actions → Variables → New:
 # SITE_URL = https://your-site.pages.dev). Without it the job no-ops.
 #   • push  — every deploy warms only the GAPS (FILL_ONLY=1): brand-new/expired
@@ -11,6 +11,16 @@
 #             it reads the freshly-deployed world list.)
 #   • daily — the FULL refresh + touch-up cycle: re-shoots both slots and
 #             re-touches any crop whose capture is down so nothing expires.
+#   • patrol — three more runs through the day, in FILL_ONLY mode: they touch
+#             ONLY worlds whose active slot is empty and cost nothing (no
+#             capture, no quota) for the ones already warm. They exist because
+#             the store's TTL is 24h and this cron is 24h, so a crop expires at
+#             almost exactly the moment its refresh is due — and GitHub starts
+#             scheduled runs whenever it likes (observed 11:50–14:15 for an
+#             08:17 cron), so the expiry regularly lands FIRST. Any world the
+#             nightly pass failed to capture then stayed blank for a whole day,
+#             and the first visitor's browser captured it on arrival. A patrol
+#             every ~6h means a failure costs hours, not a day.
 #   • manual — runnable on demand from the Actions tab.
 # See tools/capture-thumbs.mjs for exactly what each run does to the store.
 name: Warm thumbnails
@@ -19,7 +29,8 @@ on:
   push:
     branches: [main, console]   # the production branches CF Pages deploys
   schedule:
-    - cron: '17 8 * * *'        # daily ~08:17 UTC
+    - cron: '17 8 * * *'          # daily ~08:17 UTC — the FULL refresh
+    - cron: '43 1,14,20 * * *'    # gap patrol (fill-only) — see the note above
   workflow_dispatch: {}
 
 permissions:
@@ -32,22 +43,30 @@ concurrency:
 jobs:
   warm:
     runs-on: ubuntu-latest
+    # Actions minutes are billed on a private repo, and this job runs several
+    # times a day: a provider that hangs must not sit there burning the month's
+    # allowance. (Mid-August 2026 the allowance ran out and every scheduled run
+    # was refused outright with "recent account payments have failed or your
+    # spending limit needs to be increased" — two weeks of a cold store with no
+    # sign of it here beyond a red tick.)
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
       # A push fires this in parallel with Cloudflare's build; give the new deploy
       # time to go live so the warm reads the freshly-deployed world list and the
       # updated Functions, not the previous version. Skipped for cron/manual runs.
       - name: Wait for the new deploy to go live
         if: github.event_name == 'push'
         run: sleep 150
-      # On a push (deploy) warm in FILL-ONLY mode: only new/expired links are
-      # captured, every existing crop is preserved as-is (no re-shoot, no quota).
-      # The daily/manual run leaves FILL_ONLY unset → full refresh + touch-up.
+      # FILL-ONLY on a push (deploy) and on the patrol schedules: only empty
+      # slots are captured, every existing crop is preserved as-is (no re-shoot,
+      # no quota). The 08:17 run and a manual dispatch leave FILL_ONLY unset →
+      # full refresh + touch-up.
       - name: Warm the store
         env:
           SITE_URL: ${{ vars.SITE_URL }}
-          FILL_ONLY: ${{ github.event_name == 'push' && '1' || '' }}
+          FILL_ONLY: ${{ (github.event_name == 'push' || github.event.schedule == '43 1,14,20 * * *') && '1' || '' }}
         run: node tools/capture-thumbs.mjs
