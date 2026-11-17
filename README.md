@@ -1,7 +1,7 @@
 # Your Frutiger Gallery
 
 [![Live](https://img.shields.io/badge/build-live-brightgreen)](https://frutiger-gallery.pages.dev)
-[![Use this template](https://img.shields.io/badge/template-use%20this-blue)](https://github.com/akilluminati47/your-frutiger-gallery/generate)
+[![Use this template](https://img.shields.io/badge/template-use%20this-blue)](https://gitlab.com/akilluminati247/your-frutiger-gallery/-/forks/new)
 [![three.js](https://img.shields.io/badge/three.js-r180-049EF4)](https://threejs.org)
 [![Cloudflare Pages](https://img.shields.io/badge/hosted%20on-Cloudflare%20Pages-F38020)](https://pages.cloudflare.com)
 
@@ -46,8 +46,8 @@ high-res thumbnail cache warm instead of each re-capturing. See
 [Shared thumbnail cache](#shared-thumbnail-cache-optional-recommended).
 
 Prefer files over the console?
-[Use this template](https://github.com/akilluminati47/your-frutiger-gallery/generate)
-or [fork the repo](https://github.com/akilluminati47/your-frutiger-gallery/fork),
+[Use this template](https://gitlab.com/akilluminati247/your-frutiger-gallery/-/forks/new)
+or [fork the repo](https://gitlab.com/akilluminati247/your-frutiger-gallery/-/forks/new),
 edit [`config.js`](config.js) or commit an `owner.config.json`, and connect the repo
 to a Pages project (no build command, no output directory).
 
@@ -337,6 +337,6 @@ the slabs — so the glare breathes in and out instead of popping.
 
 ## Credits
 
-[akilluminati47](https://github.com/akilluminati47) | Frutiger Aero Gallery. Built with [three.js](https://threejs.org).
+[akilluminati47](https://gitlab.com/akilluminati247) | Frutiger Aero Gallery. Built with [three.js](https://threejs.org).
 Screenshots by [thum.io](https://www.thum.io) and [microlink](https://microlink.io).
 Sound effects from Microsoft Windows 7 (© Microsoft Corporation).
