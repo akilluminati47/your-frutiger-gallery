@@ -166,6 +166,15 @@ const PROVIDERS = CONFIG.screenshotProvider && CONFIG.screenshotProvider !== 'th
 // warm-poll GET — a slow render is never wasted, just deferred.
 const CAPTURE_TIMEOUT_MS = 12000;   // render fetches (microlink / proxy / thum.io pin)
 const STORE_TIMEOUT_MS   = 6000;    // cheap KV GETs (/api/thumb) — should be near-instant
+// A thum.io render through the pinned proxy is never fast: thum.io itself waits 18 s
+// (wait/18) before it shoots, and a cold world measured ~36 s end to end. Under the
+// 12 s cap above EVERY pinned capture aborted, so no visitor ever uploaded a thum.io
+// crop; with the nightly cron off, the active slot of every world held to thum.io
+// emptied and stayed empty. The pinned fetch now runs on its own long budget, off
+// the visible path: the slab still falls through at 12 s, and the render that lands
+// later is uploaded so the next visitor is served it from the store.
+const THUMIO_TIMEOUT_MS  = 75000;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 function fetchCapped(resource, opts = {}, ms = CAPTURE_TIMEOUT_MS){
   return fetch(resource, { ...opts, signal: AbortSignal.timeout(ms) });
 }
@@ -272,13 +281,35 @@ function backfillAlt(url, activeProv, tok){
         // thum.io only renders through our proxy (hotlink guard) — quota-free
         ? `/api/shot?url=${encodeURIComponent(withProtocol(url))}&w=${SHOT_W}&h=${SHOT_H}&prov=thumio`
         : screenshotURL('microlink', url, SHOT_W, SHOT_H);
-      const res = await fetchCapped(src, { mode: 'cors' });
+      const res = await fetchCapped(src, { mode: 'cors' }, other === 'thumio' ? THUMIO_TIMEOUT_MS : CAPTURE_TIMEOUT_MS);
       if (!res.ok) return;
       const blob = await res.blob();
       if (!blob.type.startsWith('image/')) return;
       await fetch(`/api/thumb?url=${encodeURIComponent(url)}&t=${encodeURIComponent(tok)}&prov=${other}&alt=1`,
                   { method: 'PUT', body: blob, headers: { 'content-type': blob.type } });
     } catch { /* best-effort — the /thumbs Swap fallback still captures on demand */ }
+  });
+}
+
+// The store answered with a STAND-IN (x-thumb-standin): the active slot is empty, so it
+// served the parked crop rather than a blank slab. Refill the ACTIVE slot in the
+// background with the provider the world wants (its thum.io hold / owner lock, else
+// microlink), on the same sequential chain as backfillAlt so a cold hall can't burst.
+// The upload lands in the active slot (it is the preferred provider and the slot is
+// empty), the parked crop stays parked, and a running gallery picks the new version
+// up on its next live re-check.
+function refillActive(url, want, tok){
+  const prov = want === 'thumio' ? 'thumio' : 'microlink';
+  _altChain = _altChain.then(async () => {
+    try {
+      const src = prov === 'thumio'
+        ? `/api/shot?url=${encodeURIComponent(withProtocol(url))}&w=${SHOT_W}&h=${SHOT_H}&prov=thumio`
+        : screenshotURL('microlink', url, SHOT_W, SHOT_H);
+      const res = await fetchCapped(src, { mode: 'cors' }, prov === 'thumio' ? THUMIO_TIMEOUT_MS : CAPTURE_TIMEOUT_MS);
+      if (!res.ok) return;
+      const blob = await res.blob();
+      if (blob.type.startsWith('image/') && blob.size > 1500) uploadThumb(url, blob, tok, prov);
+    } catch { /* best-effort — the next visitor's stand-in asks again */ }
   });
 }
 
@@ -331,7 +362,11 @@ async function captureThumb(url, freshKey){
         const tex = await texFromBlob(blob);
         if (tex){
           thumbVer.set(url, verOf(r));   // remember which store version we're showing
-          if (askToken && !altHave)      // complete the Swap pair in the background
+          if (r.headers.get('x-thumb-standin')){
+            // the parked crop standing in for an empty active slot: show it now,
+            // refill the active slot behind it
+            if (askToken) refillActive(url, want, askToken);
+          } else if (askToken && !altHave)   // complete the Swap pair in the background
             backfillAlt(url, r.headers.get('x-thumb-prov') || 'microlink', askToken);
           return { tex, grade: 'good' };   // the store is canonical — whatever it holds is the crop
         }
@@ -342,25 +377,32 @@ async function captureThumb(url, freshKey){
   // held to thum.io → the pinned proxy first. Its edge cache key includes the
   // prov pin, so this can never be answered with a stale microlink render.
   if (want === 'thumio'){
-    try {
-      const full = withProtocol(url);
-      const pin = `/api/shot?url=${encodeURIComponent(full)}&w=${SHOT_W}&h=${SHOT_H}&prov=thumio`
-                + (freshKey ? `&fresh=${encodeURIComponent(freshKey)}` : '');
-      const res = await fetchCapped(pin);
-      if (res.ok){
+    // The render gets THUMIO_TIMEOUT_MS, but the slab only waits CAPTURE_TIMEOUT_MS
+    // for it: past that the ordinary chain below fills the slab, and the thum.io
+    // render that lands later is still uploaded (it used to be aborted and lost).
+    const full = withProtocol(url);
+    const pin = `/api/shot?url=${encodeURIComponent(full)}&w=${SHOT_W}&h=${SHOT_H}&prov=thumio`
+              + (freshKey ? `&fresh=${encodeURIComponent(freshKey)}` : '');
+    const pinned = fetchCapped(pin, {}, THUMIO_TIMEOUT_MS)
+      .then(async res => {
+        if (!res.ok) return null;
         const blob = await res.blob();
-        if (blob.type.startsWith('image/')){
-          const tex = await texFromBlob(blob);
-          if (tex){
-            if (askToken){
-              uploadThumb(url, blob, askToken, 'thumio');
-              if (!altHave) backfillAlt(url, 'thumio', askToken);   // park a microlink option for Swap
-            }
-            return { tex, grade: 'good' };   // the held provider IS this world's sharp crop
-          }
+        return blob.type.startsWith('image/') ? blob : null;
+      })
+      .catch(() => null);   // pinned route down → the ordinary chain below still saves the slab
+    const blob = await Promise.race([pinned, sleep(CAPTURE_TIMEOUT_MS).then(() => 'late')]);
+    if (blob === 'late'){
+      if (askToken) pinned.then(b => { if (b) uploadThumb(url, b, askToken, 'thumio'); });
+    } else if (blob){
+      const tex = await texFromBlob(blob);
+      if (tex){
+        if (askToken){
+          uploadThumb(url, blob, askToken, 'thumio');
+          if (!altHave) backfillAlt(url, 'thumio', askToken);   // park a microlink option for Swap
         }
+        return { tex, grade: 'good' };   // the held provider IS this world's sharp crop
       }
-    } catch { /* pinned route down → the ordinary chain below still saves the slab */ }
+    }
   }
 
   return new Promise(resolve => {

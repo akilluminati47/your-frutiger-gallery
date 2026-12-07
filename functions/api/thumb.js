@@ -258,10 +258,31 @@ export async function onRequest({ request, env }){
     const h = {
       'x-thumb-ask': await token(secret, target, slotNow()),
       'access-control-allow-origin': '*',
-      'access-control-expose-headers': 'x-thumb-ask, x-thumb-prov-want, x-thumb-alt',
+      'access-control-expose-headers': 'x-thumb-ask, x-thumb-prov-want, x-thumb-alt, x-thumb-standin, x-thumb-prov, x-thumb-ver, x-thumb-ts, x-thumb-age',
       'cache-control': 'no-store',
     };
     if (want) h['x-thumb-prov-want'] = want;
+    // ── STAND-IN: the active slot is empty but a crop is parked ──
+    // A non-preferred upload can never take a held world's active slot, so on a
+    // world held to thum.io every visitor's microlink capture parked here while the
+    // active slot sat empty, and every GET still missed: the store held a picture of
+    // the world and served a blank slab. Serve the parked crop instead, flagged
+    // x-thumb-standin so the gallery shows it AND refills the active slot with the
+    // wanted provider behind it. Nothing moves between slots here; the hold and the
+    // Swap pair are untouched.
+    if (alt){
+      const parked = await store.getWithMetadata(altKey(target), { type: 'arrayBuffer' });
+      if (parked?.value){
+        const ts = parked.metadata?.ts || 0;
+        h['content-type'] = parked.metadata?.contentType || 'image/png';
+        h['x-thumb-standin'] = '1';
+        h['x-thumb-prov'] = provOf(parked.metadata);
+        h['x-thumb-ts'] = ts.toString();
+        h['x-thumb-ver'] = (parked.metadata?.ver || ts).toString();
+        h['x-thumb-age'] = Math.floor(Math.max(0, Date.now() - ts) / 1000).toString();
+        return new Response(parked.value, { headers: h });
+      }
+    }
     if (alt) h['x-thumb-alt'] = alt;
     return new Response('capture', { status: 404, headers: h });
   }

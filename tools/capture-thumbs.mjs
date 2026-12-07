@@ -240,7 +240,10 @@ async function warmOne(url, siteDefault){
     const g = await fetch(`${SITE}/api/thumb?url=${enc(url)}`, { cache:'no-store' });
     token = g.headers.get('x-thumb-ask');
     want  = g.headers.get('x-thumb-prov-want');
-    if (g.ok){
+    // a stand-in (the parked crop served because the active slot is empty) is NOT an
+    // existing active crop: fill mode must still warm the world, and the re-touch
+    // below must never re-PUT the parked bytes as if they were the active ones
+    if (g.ok && !g.headers.get('x-thumb-standin')){
       existing = Buffer.from(await g.arrayBuffer());
       existingType = g.headers.get('content-type') || existingType;
       existingProv = g.headers.get('x-thumb-prov') || existingProv;
