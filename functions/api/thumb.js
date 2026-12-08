@@ -121,6 +121,13 @@ async function ownerLocks(env, request){
 const objKey  = url => 'thumb:' + url;
 const altKey  = url => 'alt:' + url;
 const prefKey = url => 'prov:' + url;
+// last:<url> is the LAST GOOD active crop, kept for LAST_TTL_S after it was
+// stored. It is never served as fresh: once the active slot (and any parked
+// crop) has expired, it stands in for the world so the slab is not blank while
+// the visitor's own capture refills the active slot. Without it a gallery with
+// no nightly warm showed white slabs to the first guest of every day.
+const lastKey = url => 'last:' + url;
+const LAST_TTL_S = 30 * DAY_S;
 const provOf = m => m?.prov || 'microlink';   // legacy crops predate the tag; only microlink wins were ever uploaded
 const slotNow = () => Math.floor(Date.now() / (DAY_S * 1000));   // rotating 24h bucket
 
@@ -269,9 +276,12 @@ export async function onRequest({ request, env }){
     // the world and served a blank slab. Serve the parked crop instead, flagged
     // x-thumb-standin so the gallery shows it AND refills the active slot with the
     // wanted provider behind it. Nothing moves between slots here; the hold and the
-    // Swap pair are untouched.
-    if (alt){
-      const parked = await store.getWithMetadata(altKey(target), { type: 'arrayBuffer' });
+    // Swap pair are untouched. With nothing parked either, the last good active
+    // crop (last:<url>, 30 days) stands in the same way.
+    if (store){
+      const parked = alt
+        ? await store.getWithMetadata(altKey(target), { type: 'arrayBuffer' })
+        : await store.getWithMetadata(lastKey(target), { type: 'arrayBuffer' });
       if (parked?.value){
         const ts = parked.metadata?.ts || 0;
         h['content-type'] = parked.metadata?.contentType || 'image/png';
@@ -418,10 +428,15 @@ export async function onRequest({ request, env }){
     // unheld thum.io fallbacks expire early: they self-heal an empty slot NOW,
     // and hand it to the next microlink capture in hours instead of a day
     const ttl = (prov === 'thumio' && prefProv !== 'thumio') ? 21600 : DAY_S;
+    const meta = { contentType: type, ts: metaTs, ver: metaVer, prov };   // ver bumps the active slot for live re-checks
     await store.put(objKey(target), buf, {
       expirationTtl: cappedTtl(ttl, metaTs),                // auto-refresh cycle, bounded by MAX_LIFE_S
-      metadata: { contentType: type, ts: metaTs, ver: metaVer, prov },   // ver bumps the active slot for live re-checks
+      metadata: meta,
     });
+    // the last-good copy outlives the refresh cycle (see lastKey); a re-touch of
+    // old bytes leaves it alone, only a crop captured in the last day replaces it
+    if (Date.now() - metaTs < DAY_S * 1000)
+      await store.put(lastKey(target), buf, { expirationTtl: LAST_TTL_S, metadata: meta });
     return new Response('stored', { status: 200, headers: { 'access-control-allow-origin': '*' } });
   }
 
